@@ -34,16 +34,16 @@ jobs:
           "sha=$sha" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
           git -C source log -1 --format=fuller
-          $previous = gh release list --repo $env:GITHUB_REPOSITORY --limit 1 --json tagName --jq '.[0].tagName'
+          $releases = @(gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName | ConvertFrom-Json)
           if ($LASTEXITCODE -ne 0) { throw 'Could not list previous releases' }
+          $previous = if ($releases.Count -gt 0) { $releases[0].tagName } else { '' }
           if ($previous -match '^upstream-([0-9a-f]{40})$' -and $Matches[1] -ne $sha) {
             git -C source fetch --depth 1 origin $Matches[1]
             if ($LASTEXITCODE -ne 0) { throw 'Could not fetch previous upstream revision' }
             git -C source diff --stat $Matches[1] $sha
             git -C source diff --name-status $Matches[1] $sha
           }
-          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -eq 0) { 'build=false' >> $env:GITHUB_OUTPUT }
+          if ($releases.tagName -contains $tag) { 'build=false' >> $env:GITHUB_OUTPUT }
           else { 'build=true' >> $env:GITHUB_OUTPUT }
       - name: Install pinned Rust toolchain
         if: steps.revision.outputs.build == 'true'
