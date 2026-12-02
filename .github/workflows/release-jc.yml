@@ -1,0 +1,112 @@
+name: Darner JC Windows releases
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: darner-jc-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch current official source
+        shell: pwsh
+        run: git clone --depth 1 https://codefloe.com/TrustNo1/Darner source
+      - name: Identify and review upstream revision
+        id: revision
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = (git -C source rev-parse HEAD).Trim()
+          $tag = "upstream-$sha"
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          git -C source log -1 --format=fuller
+          $previous = gh release list --repo $env:GITHUB_REPOSITORY --limit 1 --json tagName --jq '.[0].tagName'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list previous releases' }
+          if ($previous -match '^upstream-([0-9a-f]{40})$' -and $Matches[1] -ne $sha) {
+            git -C source fetch --depth 1 origin $Matches[1]
+            if ($LASTEXITCODE -ne 0) { throw 'Could not fetch previous upstream revision' }
+            git -C source diff --stat $Matches[1] $sha
+            git -C source diff --name-status $Matches[1] $sha
+          }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { 'build=false' >> $env:GITHUB_OUTPUT }
+          else { 'build=true' >> $env:GITHUB_OUTPUT }
+      - name: Install pinned Rust toolchain
+        if: steps.revision.outputs.build == 'true'
+        shell: pwsh
+        working-directory: source
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        if: steps.revision.outputs.build == 'true'
+        with:
+          workspaces: source
+      - name: Check official source
+        if: steps.revision.outputs.build == 'true'
+        shell: pwsh
+        working-directory: source
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+      - name: Build Darner Original
+        if: steps.revision.outputs.build == 'true'
+        shell: pwsh
+        working-directory: source
+        run: |
+          cargo build --release --locked -p darner
+          if ($LASTEXITCODE -ne 0) { throw 'Original build failed' }
+          Copy-Item target/release/darner.exe ../darner-original.exe
+      - name: Build Darner JC for Zen 3
+        if: steps.revision.outputs.build == 'true'
+        shell: pwsh
+        working-directory: source
+        env:
+          RUSTFLAGS: -C target-cpu=znver3
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target-zen3
+        run: |
+          cargo build --release --locked -p darner
+          if ($LASTEXITCODE -ne 0) { throw 'Zen 3 build failed' }
+          Copy-Item ../target-zen3/release/darner.exe ../darner-jc.exe
+      - name: Package licensed files and dependencies fetchers
+        if: steps.revision.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          foreach ($variant in @('Original', 'JC')) {
+            $dir = "package-$variant"
+            New-Item -ItemType Directory -Force "$dir/scripts" | Out-Null
+            $exe = if ($variant -eq 'Original') { 'darner-original.exe' } else { 'darner-jc.exe' }
+            Copy-Item $exe "$dir/darner.exe"
+            Copy-Item source/LICENSE,source/CREDITS.md,packaging/README-JC.txt $dir
+            Copy-Item source/scripts/get-nvidia-sdks.ps1,source/scripts/get-amd-fsr.ps1 "$dir/scripts/"
+            $launcher = (Get-Content packaging/Play-Darner-JC.cmd -Raw).Replace('@VARIANT@', $variant)
+            [IO.File]::WriteAllText("$dir/Play-Darner-JC.cmd", $launcher, [Text.Encoding]::ASCII)
+            if (-not (Test-Path "$dir/darner.exe")) { throw "Missing $variant executable" }
+            Compress-Archive -Path "$dir/*" -DestinationPath "Darner-$variant-Windows-x64.zip" -Force
+          }
+      - name: Publish verified builds
+        if: steps.revision.outputs.build == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = '${{ steps.revision.outputs.sha }}'
+          $tag = '${{ steps.revision.outputs.tag }}'
+          $notes = "Official Darner source: https://codefloe.com/TrustNo1/Darner at $sha`nOriginal: unmodified upstream release build.`nJC: same source with RUSTFLAGS=-C target-cpu=znver3.`nGame and vendor DLLs are excluded; the included launcher downloads the vendor DLLs from NVIDIA and AMD.`n"
+          $notes | Set-Content release-notes.txt
+          gh release create $tag Darner-Original-Windows-x64.zip Darner-JC-Windows-x64.zip --repo $env:GITHUB_REPOSITORY --target main --title "Darner JC $($sha.Substring(0,12))" --notes-file release-notes.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
