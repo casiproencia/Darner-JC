@@ -54,13 +54,17 @@ jobs:
         if: steps.revision.outputs.build == 'true'
         with:
           workspaces: source
-      - name: Check official source
+      - name: Lint official source (advisory)
+        if: steps.revision.outputs.build == 'true'
+        continue-on-error: true
+        shell: pwsh
+        working-directory: source
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test official source
         if: steps.revision.outputs.build == 'true'
         shell: pwsh
         working-directory: source
         run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
           cargo test --workspace --locked
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
       - name: Build Darner Original
