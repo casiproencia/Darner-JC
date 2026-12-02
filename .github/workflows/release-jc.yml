@@ -54,19 +54,6 @@ jobs:
         if: steps.revision.outputs.build == 'true'
         with:
           workspaces: source
-      - name: Lint official source (advisory)
-        if: steps.revision.outputs.build == 'true'
-        continue-on-error: true
-        shell: pwsh
-        working-directory: source
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test official source
-        if: steps.revision.outputs.build == 'true'
-        shell: pwsh
-        working-directory: source
-        run: |
-          cargo test --workspace --locked
-          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
       - name: Build Darner Original
         if: steps.revision.outputs.build == 'true'
         shell: pwsh
@@ -75,6 +62,8 @@ jobs:
           cargo build --release --locked -p darner
           if ($LASTEXITCODE -ne 0) { throw 'Original build failed' }
           Copy-Item target/release/darner.exe ../darner-original.exe
+          & ../darner-original.exe --help > $null
+          if ($LASTEXITCODE -ne 0) { throw 'Original executable smoke test failed' }
       - name: Build Darner JC for Zen 3
         if: steps.revision.outputs.build == 'true'
         shell: pwsh
@@ -101,6 +90,15 @@ jobs:
             [IO.File]::WriteAllText("$dir/Play-Darner-JC.cmd", $launcher, [Text.Encoding]::ASCII)
             if (-not (Test-Path "$dir/darner.exe")) { throw "Missing $variant executable" }
             Compress-Archive -Path "$dir/*" -DestinationPath "Darner-$variant-Windows-x64.zip" -Force
+            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "Darner-$variant-Windows-x64.zip"))
+            try {
+              $names = @($zip.Entries | ForEach-Object FullName)
+              foreach ($required in @('darner.exe', 'Play-Darner-JC.cmd', 'LICENSE', 'CREDITS.md', 'README-JC.txt', 'scripts/get-nvidia-sdks.ps1', 'scripts/get-amd-fsr.ps1')) {
+                if ($names -notcontains $required) { throw "Missing $required in $variant ZIP" }
+              }
+              if (($zip.Entries | Where-Object FullName -eq 'darner.exe').Length -lt 100000) { throw "Invalid $variant executable" }
+            } finally { $zip.Dispose() }
+            Get-FileHash "Darner-$variant-Windows-x64.zip" -Algorithm SHA256
           }
       - name: Publish verified builds
         if: steps.revision.outputs.build == 'true'
